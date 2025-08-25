@@ -6,14 +6,11 @@ function showCredits() {
     creditBtn.innerHTML = `<div id="credits"></div>`;
     creditBtn.style.margin = '10px 5px 0 5px';
 
-    // Add to DOM first so we can measure the container
-    if (window.location.href === "https://flexstudent.nu.edu.pk/Login") {
-        creditBtn.classList.add('half-width');
-        document.body.appendChild(creditBtn);
-    } else {
-        const menuNav = document.querySelector('.m-aside-menu .m-menu__nav');
-        if (menuNav) menuNav.appendChild(creditBtn);
+    const menuNav = document.querySelector('.m-aside-menu .m-menu__nav');
+    if (!menuNav) {
+        return; // Don't show credits if there's no side menu (e.g., on login page)
     }
+    menuNav.appendChild(creditBtn);
 
     const creditText = "Redesigned with ❤️ by Parzival";
     const creditElement = document.getElementById('credits');

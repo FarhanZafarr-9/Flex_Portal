@@ -30,6 +30,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.Message;
 import android.provider.Settings;
 import android.util.Log;
 import android.view.View;
@@ -86,8 +87,9 @@ public class MainActivity extends AppCompatActivity {
     private static final String MARKS_URL = BASE_URL + "Student/StudentMarks?semid=20251";
 
     private static final String PREFS_NAME = "AppPrefs";
-
     private static final String PREF_LAST_SHOWN_VERSION = "LastShownVersion";
+    private static final String PREF_LAST_UPDATE_CHECK = "last_update_check";
+    private static final long UPDATE_CHECK_INTERVAL = 24 * 60 * 60 * 1000; // 24 hours
 
     private boolean shouldShowUpdateDialog(String currentVersion) {
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
@@ -191,6 +193,7 @@ public class MainActivity extends AppCompatActivity {
         WebSettings webSettings = webView.getSettings();
         webSettings.setJavaScriptEnabled(true);
         webSettings.setDomStorageEnabled(true);
+        webSettings.setSupportMultipleWindows(true);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             webSettings.setForceDark(WebSettings.FORCE_DARK_ON);
         }
@@ -239,6 +242,24 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
             super.onProgressChanged(view, newProgress);
+        }
+
+        @Override
+        public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
+            WebView newWebView = new WebView(MainActivity.this);
+            newWebView.setWebViewClient(new WebViewClient() {
+                @Override
+                public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                    Intent browserIntent = new Intent(Intent.ACTION_VIEW, request.getUrl());
+                    startActivity(browserIntent);
+                    return true;
+                }
+            });
+
+            WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+            transport.setWebView(newWebView);
+            resultMsg.sendToTarget();
+            return true;
         }
     }
 
@@ -423,8 +444,7 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
 
-        Log.d(TAG, "handleError called - isRetrying: " + isRetrying +
-                ", errorCode: " + errorCodeValue + ", description: " + description);
+        Log.e(TAG, "Handling error: " + errorCodeValue + ", desc: " + description + ", url: " + failingUrl);
 
         runOnUiThread(() -> {
             timeoutHandler.removeCallbacks(timeoutRunnable);
@@ -436,7 +456,7 @@ public class MainActivity extends AppCompatActivity {
             swipeRefreshLayout.setRefreshing(false);
             progressIndicator.setVisibility(View.INVISIBLE);
 
-            String errorMsg = getString(errorCodeValue, description);
+            String errorMsg = getErrorMessage(errorCodeValue, description);
 
             showErrorView(errorMsg);
             errorCode.setText("Error code: " + errorCodeValue);
@@ -445,21 +465,35 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @NonNull
-    private String getString(int errorCodeValue, String description) {
-        String errorMsg;
+    private String getErrorMessage(int errorCodeValue, String description) {
         if (!isNetworkAvailable()) {
-            errorMsg = "No internet connection";
-        } else if (errorCodeValue == ERROR_HOST_LOOKUP || errorCodeValue == ERROR_CONNECT) {
-            errorMsg = "Couldn't connect to the server";
-        } else {
-            errorMsg = "Connection failed";
+            return "No internet connection. Please check your network and try again.";
         }
 
-        if (description != null && !description.isEmpty() &&
-                !description.toLowerCase().contains(errorMsg.toLowerCase())) {
-            errorMsg += ": " + description;
+        switch (errorCodeValue) {
+            case ERROR_HOST_LOOKUP:
+            case ERROR_CONNECT:
+                return "Could not connect to the server. Please check your internet connection or try again later.";
+            case ERROR_TIMEOUT:
+                return "The connection timed out. This may be due to a slow network.";
+            case ERROR_BAD_URL:
+                return "The requested web page could not be found. (Invalid URL)";
+            case ERROR_AUTHENTICATION:
+                return "There was an authentication issue with the server.";
+            case ERROR_UNSUPPORTED_SCHEME:
+                return "The app doesn't know how to handle this type of address.";
+            case -1: // Custom error code
+                if (description.contains("timed out")) {
+                    return "The connection timed out. Please check your internet connection.";
+                }
+                return description; // For custom descriptions like "Invalid page content"
+            default:
+                String message = "An unexpected error occurred.";
+                if (description != null && !description.isEmpty()) {
+                    message += "\nDetails: " + description;
+                }
+                return message;
         }
-        return errorMsg;
     }
 
     private void setupRetryButton() {
@@ -618,14 +652,22 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void checkForUpdate() {
-        new Thread(() -> {
-            try {
-                //Log.d(TAG, "Starting update check...");
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        long lastCheckTime = prefs.getLong(PREF_LAST_UPDATE_CHECK, 0);
 
-                // Get current version first
+        if (System.currentTimeMillis() - lastCheckTime < UPDATE_CHECK_INTERVAL) {
+            Log.d(TAG, "Skipping update check, not enough time has passed.");
+            return;
+        }
+
+        new Thread(() -> {
+            prefs.edit().putLong(PREF_LAST_UPDATE_CHECK, System.currentTimeMillis()).apply();
+            Log.d(TAG, "Starting update check...");
+
+            try {
                 PackageInfo PI = getPackageManager().getPackageInfo(getPackageName(), 0);
                 String currentVer = PI.versionName;
-                //Log.d(TAG, "Current app version: " + currentVer);
+                Log.d(TAG, "Current app version: " + currentVer);
 
                 URL url = new URL("https://api.github.com/repos/FarhanZafarr-9/Flex_Portal/releases/latest");
                 HttpURLConnection conn = (HttpURLConnection) url.openConnection();
@@ -634,10 +676,10 @@ public class MainActivity extends AppCompatActivity {
                 conn.setReadTimeout(10000);
 
                 int responseCode = conn.getResponseCode();
-                //Log.d(TAG, "GitHub API response code: " + responseCode);
+                Log.d(TAG, "GitHub API response code: " + responseCode);
 
                 if (responseCode != 200) {
-                    //Log.e(TAG, "GitHub API request failed with code: " + responseCode);
+                    Log.e(TAG, "GitHub API request failed with code: " + responseCode);
                     return;
                 }
 
@@ -655,9 +697,8 @@ public class MainActivity extends AppCompatActivity {
                 String latestVer = tagName.replace("v", "");
                 String body = J.getString("body");
 
-                // Check if assets exist
                 if (!J.has("assets") || J.getJSONArray("assets").length() == 0) {
-                    //Log.e(TAG, "No assets found in the release");
+                    Log.e(TAG, "No assets found in the release");
                     return;
                 }
 
@@ -666,17 +707,15 @@ public class MainActivity extends AppCompatActivity {
                 int sizeMB = asset.getInt("size") / (1024 * 1024);
 
                 boolean isNewer = isNewerVersion(currentVer, latestVer);
-
-                boolean showAsNotesOnly = shouldShowUpdateDialog(currentVer);
+                boolean showAsNotesOnly = !isNewer && shouldShowUpdateDialog(latestVer);
 
                 if (isNewer || showAsNotesOnly) {
-
                     new Handler(Looper.getMainLooper()).post(() -> {
                         DialogHelper dialogHelper = new DialogHelper(MainActivity.this);
-                        dialogHelper.showUpdateDialog(latestVer, sizeMB, body, DURL, showAsNotesOnly);
+                        dialogHelper.showUpdateDialog(latestVer, sizeMB, body, DURL, !isNewer);
 
-                        if (showAsNotesOnly) {
-                            markVersionShown(currentVer);
+                        if (!isNewer) {
+                            markVersionShown(latestVer);
                         }
                     });
                 }
